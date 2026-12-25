@@ -1,0 +1,7 @@
+# Build output
+/target/
+/dist/
+# Downloaded by android/build.ps1
+/android/libs/
+# The signing key stays private: back it up separately
+*.keystore
