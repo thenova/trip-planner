@@ -94,7 +94,7 @@ fn removed(before: &Trip, after: &Trip) -> Option<&'static str> {
         .map(|((list, _), _)| list.as_str())
         .collect();
     // A removed proposal takes its contents along, so it is named first.
-    const KINDS: [(&str, &str); 12] = [
+    const KINDS: [(&str, &str); 13] = [
         ("others", "proposal"),
         ("flights", "flight"),
         ("hotels", "hotel"),
@@ -103,6 +103,7 @@ fn removed(before: &Trip, after: &Trip) -> Option<&'static str> {
         ("ideas", "ideas page"),
         ("items", "idea"),
         ("checklist", "checklist item"),
+        ("packing", "packing item"),
         ("expenses", "cost"),
         ("daytrips", "day trip"),
         ("attachments", "attachment"),

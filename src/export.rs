@@ -266,11 +266,11 @@ pub fn build(trip: &Trip) -> Vec<Block> {
         }
     }
 
-    if !trip.checklist.is_empty() {
-        doc.push(Heading("Checklist".into()));
-        doc.push(Todos(
-            trip.checklist.iter().map(|t| (t.done, t.text.clone())).collect(),
-        ));
+    for (title, list) in [("Checklist", &trip.checklist), ("Packing list", &trip.packing)] {
+        if !list.is_empty() {
+            doc.push(Heading(title.into()));
+            doc.push(Todos(list.iter().map(|t| (t.done, t.text.clone())).collect()));
+        }
     }
 
     doc.push(Heading("Budget".into()));

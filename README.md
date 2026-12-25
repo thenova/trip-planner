@@ -118,6 +118,11 @@ same key.
 The phone keeps its own copy of the plan (see "Sync" below). Not on the phone:
 creating OneNote pages (copy and paste instead).
 
+## Packing list
+
+Under Prepare. It starts with suggestions you can change or remove; "Untick all"
+readies it for the way home.
+
 ## Sync, deadlines, tickets, calendar
 
 - **Sync:** on one device use Export, "Create a shared file" and put it in

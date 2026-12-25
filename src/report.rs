@@ -437,14 +437,17 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
         sections.push(("proposals", "Proposals compared", s));
     }
 
-    if !trip.checklist.is_empty() {
+    for (id, title, list) in [("checklist", "Checklist", &trip.checklist), ("packing", "Packing list", &trip.packing)] {
+        if list.is_empty() {
+            continue;
+        }
         let mut s = String::from("<div class=\"card\" style=\"padding:0\"><ul class=\"checks\">");
-        for t in &trip.checklist {
+        for t in list {
             let (mark, class) = if t.done { ('☑', " class=\"done\"") } else { ('☐', "") };
             s += &format!("<li{class}>{mark} {}</li>", esc(&t.text));
         }
         s += "</ul></div>\n";
-        sections.push(("checklist", "Checklist", s));
+        sections.push((id, title, s));
     }
 
     // ---- assemble

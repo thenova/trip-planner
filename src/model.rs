@@ -563,6 +563,8 @@ pub struct Trip {
     /// Total budget in the home currency; 0 means "not set".
     pub budget: f64,
     pub checklist: Vec<Todo>,
+    /// What to take along.
+    pub packing: Vec<Todo>,
     pub ideas: Vec<IdeaPage>,
     /// Places put on the route map by hand.
     pub pins: BTreeMap<String, (f64, f64)>,
@@ -605,6 +607,7 @@ impl Default for Trip {
                     uid: 0,
                 })
                 .collect(),
+            packing: default_packing(),
             ideas: Vec::new(),
             pins: BTreeMap::new(),
             dark: None,
@@ -613,6 +616,31 @@ impl Default for Trip {
             others: Vec::new(),
         }
     }
+}
+
+/// A start for the packing list. The ids are fixed so that two devices that
+/// each made this list recognise it as the same one.
+fn default_packing() -> Vec<Todo> {
+    [
+        "Passport",
+        "Flight tickets and booking confirmations",
+        "Bank card and some cash",
+        "Phone and charger",
+        "Power adapter (Japan uses flat two-pin plugs, type A)",
+        "Power bank (in hand luggage)",
+        "Medicines, with prescriptions",
+        "Toiletries",
+        "Comfortable walking shoes",
+        "Shoes that slip on and off easily",
+        "Socks without holes",
+        "Clothes",
+        "Rain jacket or small umbrella",
+        "Small towel or handkerchief",
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(text, uid)| Todo { text: text.to_string(), done: false, uid })
+    .collect()
 }
 
 #[derive(Default)]
@@ -1141,6 +1169,8 @@ impl Trip {
         }
         let mut seen = HashSet::new();
         self.checklist.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
+        let mut seen = HashSet::new();
+        self.packing.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
         self.ideas.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
     }
 
@@ -1313,6 +1343,18 @@ mod tests {
         assert_eq!(trip.plan.hotels[0].name, "Inn");
         assert_eq!(trip.plan.days[&date(2027, 5, 18)].city, "Nara");
         assert!(trip.others.is_empty());
+    }
+
+    #[test]
+    fn older_files_get_the_same_packing_list_everywhere() {
+        let load = || serde_json::from_str::<Trip>(r#"{"name":"Old"}"#).unwrap();
+        let (mut a, b) = (load(), load());
+        a.assign_ids();
+        assert!(!a.packing.is_empty());
+        assert_eq!(a.packing, b.packing);
+        // A list that was emptied stays empty.
+        let emptied: Trip = serde_json::from_str(r#"{"packing":[]}"#).unwrap();
+        assert!(emptied.packing.is_empty());
     }
 
     #[test]

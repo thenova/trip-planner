@@ -27,6 +27,7 @@ enum Tab {
     Route,
     Ideas,
     Checklist,
+    Packing,
     Budget,
     Export,
     Settings,
@@ -40,7 +41,10 @@ const NAV: [(&str, &[(Tab, &str)]); 5] = [
         &[(Tab::Flights, "Flights"), (Tab::Hotels, "Hotels"), (Tab::Transport, "Transport")],
     ),
     ("ITINERARY", &[(Tab::Days, "Day planner"), (Tab::Route, "Route map"), (Tab::Ideas, "Ideas")]),
-    ("PREPARE", &[(Tab::Checklist, "Checklist"), (Tab::Budget, "Budget")]),
+    (
+        "PREPARE",
+        &[(Tab::Checklist, "Checklist"), (Tab::Packing, "Packing list"), (Tab::Budget, "Budget")],
+    ),
     ("SHARE", &[(Tab::Export, "Export")]),
 ];
 
@@ -914,32 +918,16 @@ impl App {
     }
 
     fn checklist(&mut self, ui: &mut Ui) {
-        let list = &mut self.trip.checklist;
-        let done = list.iter().filter(|t| t.done).count();
-        theme::card(ui, |ui| {
-            ui.label(theme::title(format!("{done} of {} done", list.len())));
-            let progress = done as f32 / list.len().max(1) as f32;
-            ui.add(egui::ProgressBar::new(progress).fill(theme::GOOD).desired_height(8.0));
-        });
-        theme::card(ui, |ui| {
-            let mut remove = None;
-            for (i, t) in list.iter_mut().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut t.done, "");
-                        let room = (ui.available_width() - 60.0).min(460.0);
-                        ui.add(TextEdit::singleline(&mut t.text).desired_width(room));
-                        if ui.button(theme::BIN).on_hover_text("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                });
-            }
-            if let Some(i) = remove {
-                list.remove(i);
-            }
-            if ui.add(theme::primary("+  Add item")).clicked() {
-                list.push(Todo::default());
+        todo_list(ui, &mut self.trip.checklist, "done");
+    }
+
+    fn packing(&mut self, ui: &mut Ui) {
+        todo_list(ui, &mut self.trip.packing, "packed");
+        ui.horizontal_wrapped(|ui| {
+            // For packing again on the way home.
+            let any = self.trip.packing.iter().any(|t| t.done);
+            if ui.add_enabled(any, egui::Button::new("Untick all")).clicked() {
+                self.trip.packing.iter_mut().for_each(|t| t.done = false);
             }
         });
     }
@@ -1297,6 +1285,7 @@ impl App {
                     Tab::Days => self.day_editor(ui),
                     Tab::Ideas | Tab::Route => {}
                     Tab::Checklist => self.checklist(ui),
+                    Tab::Packing => self.packing(ui),
                     Tab::Budget => self.budget(ui),
                     Tab::Export => self.export_tab(ui),
                     Tab::Settings => self.settings(ui),
@@ -1483,6 +1472,7 @@ impl App {
             Tab::Days => self.day_editor(ui),
             Tab::Ideas | Tab::Route => {}
             Tab::Checklist => self.checklist(ui),
+            Tab::Packing => self.packing(ui),
             Tab::Budget => self.budget(ui),
             Tab::Export => self.export_tab(ui),
             Tab::Settings => self.settings(ui),
@@ -1699,6 +1689,37 @@ fn date_button(ui: &mut Ui, id: &str, date: &mut Date) {
             .show_icon(!cfg!(target_os = "android"))
             .start_end_years(2026..=2030),
     );
+}
+
+/// Things to tick off, with how far along you are.
+fn todo_list(ui: &mut Ui, list: &mut Vec<Todo>, done_word: &str) {
+    let done = list.iter().filter(|t| t.done).count();
+    theme::card(ui, |ui| {
+        ui.label(theme::title(format!("{done} of {} {done_word}", list.len())));
+        let progress = done as f32 / list.len().max(1) as f32;
+        ui.add(egui::ProgressBar::new(progress).fill(theme::GOOD).desired_height(8.0));
+    });
+    theme::card(ui, |ui| {
+        let mut remove = None;
+        for (i, t) in list.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut t.done, "");
+                    let room = (ui.available_width() - 60.0).min(460.0);
+                    ui.add(TextEdit::singleline(&mut t.text).desired_width(room));
+                    if ui.button(theme::BIN).on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            list.remove(i);
+        }
+        if ui.add(theme::primary("+  Add item")).clicked() {
+            list.push(Todo::default());
+        }
+    });
 }
 
 /// The two dates that should not slip by; most entries have neither.
