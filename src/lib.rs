@@ -18,6 +18,7 @@ mod shots;
 mod staticmap;
 mod sync;
 mod theme;
+mod undo;
 
 fn start(options: eframe::NativeOptions) -> eframe::Result {
     eframe::run_native(

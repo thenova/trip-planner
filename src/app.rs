@@ -11,7 +11,7 @@ use jiff::civil::Date;
 
 #[cfg(target_os = "android")]
 use crate::android;
-use crate::{export, ideas, links, model, onenote, report, route, savefile, shots, staticmap, theme};
+use crate::{export, ideas, links, model, onenote, report, route, savefile, shots, staticmap, theme, undo};
 
 mod syncing;
 use model::{DayKind, Activity, Due, Expense, Flight, Hotel, Leg, MAX_TRIP_DAYS, Mode, Money, Plan, Todo, Trip, short_date};
@@ -95,6 +95,11 @@ pub struct App {
     exported: Option<PathBuf>,
     route: route::RouteView,
     sync: syncing::Syncing,
+    history: undo::History,
+    /// The plan as it was when the current click or key press came in.
+    before: Option<Trip>,
+    /// Until when the "Removed …" bar stays up.
+    offer_undo: Option<Instant>,
 }
 
 impl App {
@@ -112,6 +117,9 @@ impl App {
             exported: None,
             route: route::RouteView::new(path.with_file_name("map-cache")),
             sync: syncing::Syncing::new(&path),
+            history: undo::History::default(),
+            before: None,
+            offer_undo: None,
             saved: trip.clone(),
             trip,
             path,
@@ -1206,6 +1214,7 @@ impl App {
         }
         match savefile::read(file, self.gallery.dir()) {
             Ok(mut trip) => {
+                self.forget_undo();
                 // These belong to this computer, not to the plan.
                 trip.dark = self.trip.dark;
                 trip.onenote_section = self.trip.onenote_section.clone();
@@ -1294,6 +1303,58 @@ impl App {
                 }
             });
         });
+    }
+
+    fn forget_undo(&mut self) {
+        self.history.clear();
+        self.before = None;
+        self.offer_undo = None;
+    }
+
+    fn undo(&mut self) {
+        match self.history.undo(&self.trip) {
+            Some(Ok(trip)) => self.trip = trip,
+            Some(Err(e)) => self.status = e,
+            None => {}
+        }
+        self.before = None;
+        self.offer_undo = self.history.last().map(|_| Instant::now() + UNDO_SHOWN);
+    }
+
+    /// Offered for a while after a removal; Ctrl+Z works as long as the app is open.
+    fn undo_bar(&mut self, ctx: &egui::Context) {
+        // In a text field Ctrl+Z belongs to the text.
+        if !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        {
+            self.undo();
+        }
+        let Some(until) = self.offer_undo else { return };
+        let left = until.saturating_duration_since(Instant::now());
+        let Some(what) = self.history.last().filter(|_| !left.is_zero()) else {
+            self.offer_undo = None;
+            return;
+        };
+        ctx.request_repaint_after(left);
+        let (mut undo, mut close) = (false, false);
+        egui::Area::new(egui::Id::unique("undo"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        // Never wraps, however narrow the text makes the area.
+                        ui.add(egui::Label::new(format!("Removed: {what}")).extend());
+                        undo = ui.add(theme::primary("Undo")).clicked();
+                        close = ui.button("✖").on_hover_text("Close").clicked();
+                    });
+                });
+            });
+        if undo {
+            self.undo();
+        } else if close {
+            self.offer_undo = None;
+        }
     }
 
     /// One column: the menu and calendar open over the page.
@@ -1510,6 +1571,9 @@ impl App {
     }
 }
 
+/// How long the "Removed …" bar stays.
+const UNDO_SHOWN: Duration = Duration::from_secs(20);
+
 /// What an export needs, copied so it can run off the UI thread.
 struct ExportJob {
     trip: Trip,
@@ -1542,6 +1606,18 @@ impl eframe::App for App {
         };
         ui.ctx().set_theme(theme);
 
+        // Anything can only be removed by a click, a key or a screen reader.
+        let acting = ui.input(|i| {
+            i.pointer.any_released()
+                || i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_))
+                })
+        });
+        if acting {
+            self.trip.assign_ids();
+            self.before = Some(self.trip.clone());
+        }
+
         if theme::compact(ui.ctx()) {
             self.phone(ui);
         } else {
@@ -1549,6 +1625,14 @@ impl eframe::App for App {
         }
         #[cfg(target_os = "android")]
         self.android_after(ui);
+
+        if let Some(before) = self.before.take() {
+            self.trip.assign_ids();
+            if self.history.observe(before, &self.trip) {
+                self.offer_undo = Some(Instant::now() + UNDO_SHOWN);
+            }
+        }
+        self.undo_bar(ui.ctx());
 
         self.gallery.show_viewer(ui.ctx());
         self.sync_tick(ui.ctx());

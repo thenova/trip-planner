@@ -133,3 +133,5 @@ creating OneNote pages (copy and paste instead).
   Japan time, others as the time zone of the device that makes the file.
 - **Google Maps:** buttons on hotels, transport, activities and route stops.
 
+Anything removed can be brought back with the "Undo" bar (or Ctrl+Z on a PC)
+until the app is closed. Edits made since are kept.

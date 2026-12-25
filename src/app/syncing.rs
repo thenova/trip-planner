@@ -116,6 +116,7 @@ impl App {
                 self.sync_fail(format!("Not synced: the current plan could not be backed up ({e})."));
                 return;
             }
+            self.forget_undo();
             self.trip = trip;
             self.confirm_delete = None;
             self.save_if_changed();
