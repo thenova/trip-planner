@@ -45,6 +45,7 @@ fn pictures(trip: &Trip) -> BTreeSet<&String> {
         names.extend(plan.hotels.iter().flat_map(|h| &h.screenshots));
         names.extend(plan.transport.iter().flat_map(|l| &l.screenshots));
     }
+    names.extend(trip.wishes.iter().flat_map(|w| &w.screenshots));
     for item in trip.ideas.iter().flat_map(|p| &p.items) {
         if let Content::Picture(name) = &item.content {
             names.insert(name);

@@ -471,7 +471,11 @@ public class MainActivity extends NativeActivity {
         WebView page = new WebView(this);
         page.getSettings().setBuiltInZoomControls(true);
         page.getSettings().setDisplayZoomControls(false);
-        page.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null);
+        // A page with a password unlocks itself with a script, and the browser only
+        // offers its encryption to pages with a secure address. Other pages get neither.
+        boolean locked = html.contains("<form id=\"lock\">");
+        page.getSettings().setJavaScriptEnabled(locked);
+        page.loadDataWithBaseURL(locked ? "https://localhost/" : "about:blank", html, "text/html", "UTF-8", null);
         column.addView(bar);
         column.addView(page, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));

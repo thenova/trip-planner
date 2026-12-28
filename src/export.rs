@@ -243,23 +243,33 @@ pub fn build(trip: &Trip) -> Vec<Block> {
             let what = format!("{} {} → {}", l.mode.name(), l.from, l.to);
             doc.push(Text(join(&[&l.time, &what], "  ")));
         }
-        if !day.activities.is_empty() {
-            doc.push(Todos(
-                day.activities
-                    .iter()
-                    .map(|a| {
-                        let mut line = join(&[&a.time, &a.what], "  ");
-                        if !a.place.is_empty() {
-                            line += &format!(" @ {}", a.place);
-                        }
-                        let cost = money(trip, &a.cost);
-                        if !cost.is_empty() {
-                            line += &format!(" ({cost})");
-                        }
-                        (a.done, line)
-                    })
-                    .collect(),
-            ));
+        let mut todos = Vec::new();
+        for a in &day.activities {
+            let mut line = join(&[&a.time, &a.what], "  ");
+            if !a.place.is_empty() {
+                line += &format!(" @ {}", a.place);
+            }
+            let cost = money(trip, &a.cost);
+            if !cost.is_empty() {
+                line += &format!(" ({cost})");
+            }
+            todos.push((a.done, line));
+            // What was written and pasted on the Activities page goes right below.
+            let Some(wish) = trip.wishes.iter().find(|w| w.uid == a.wish) else {
+                continue;
+            };
+            let description = wish.description.trim();
+            if description.is_empty() && wish.screenshots.is_empty() {
+                continue;
+            }
+            doc.push(Todos(std::mem::take(&mut todos)));
+            if !description.is_empty() {
+                doc.push(Text(description.to_string()));
+            }
+            doc.extend(wish.screenshots.iter().cloned().map(Picture));
+        }
+        if !todos.is_empty() {
+            doc.push(Todos(todos));
         }
         if !day.notes.trim().is_empty() {
             doc.push(Text(day.notes.trim().to_string()));
@@ -628,6 +638,28 @@ mod tests {
         let trip = sample_trip();
         assert!(to_html(&trip, none(), Some(b"png")).contains("data:image/png;base64,cG5n"));
         assert!(to_onenote_xml(&trip, none(), Some(b"png")).contains("<one:Data>cG5n</one:Data>"));
+    }
+
+    #[test]
+    fn planned_activities_bring_their_description_and_pictures() {
+        let mut trip = sample_trip();
+        trip.wishes.push(crate::model::Wish {
+            title: "Shrine".into(),
+            description: "Go early".into(),
+            screenshots: vec!["gate.png".into()],
+            uid: 7,
+            ..Default::default()
+        });
+        trip.schedule(7, trip.plan.start);
+        let none = Path::new("no-screenshots");
+        for out in [
+            to_html(&trip, none, None),
+            to_onenote_xml(&trip, none, None),
+            crate::report::render(&trip, none, None),
+        ] {
+            let at = |part: &str| out.find(part).unwrap_or_else(|| panic!("no {part}"));
+            assert!(at("Shrine") < at("Go early") && at("Go early") < at("gate.png"));
+        }
     }
 
     #[test]

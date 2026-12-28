@@ -6,7 +6,7 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::export::{esc, load_picture};
+use crate::export::esc;
 use crate::model::{DayKind, Money, Trip, short_date};
 
 const STYLE: &str = r#"
@@ -162,12 +162,45 @@ fn facts(parts: &[&str]) -> String {
         .join(" · ")
 }
 
+/// A screenshot made small enough to put online: at most 1400 wide, and as a
+/// JPEG where that is smaller. Returns the type, the data in base64, and the
+/// size to show it at. The file on disk stays as it is.
+fn web_picture(dir: &Path, name: &str) -> Option<(&'static str, String, f64, f64)> {
+    let original = std::fs::read(dir.join(name)).ok()?;
+    let picture = image::load_from_memory(&original).ok()?;
+    let shown = (600.0 / f64::from(picture.width())).min(1.0);
+    let (w, h) = (f64::from(picture.width()) * shown, f64::from(picture.height()) * shown);
+    // Tall phone screenshots keep their width, so the text stays readable.
+    let large = picture.width() > 1400 || picture.height() > 4000;
+    let picture = if large {
+        picture.resize(1400, 4000, image::imageops::FilterType::Lanczos3)
+    } else {
+        picture
+    };
+    let mut best = ("png", original);
+    if large {
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        best.1 = png.into_inner();
+    }
+    // JPEG has no see-through parts.
+    if picture.to_rgba8().pixels().all(|p| p.0[3] == 255) {
+        let mut jpeg = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82);
+        picture.to_rgb8().write_with_encoder(encoder).ok()?;
+        if jpeg.len() < best.1.len() {
+            best = ("jpeg", jpeg);
+        }
+    }
+    Some((best.0, STANDARD.encode(best.1), w, h))
+}
+
 fn figures(shots: &Path, names: &[String]) -> String {
     names
         .iter()
-        .map(|name| match load_picture(shots, name) {
-            Some((data, w, h)) => format!(
-                "<figure><img src=\"data:image/png;base64,{data}\" width=\"{w:.0}\" height=\"{h:.0}\" alt=\"Screenshot\"></figure>"
+        .map(|name| match web_picture(shots, name) {
+            Some((kind, data, w, h)) => format!(
+                "<figure><img src=\"data:image/{kind};base64,{data}\" width=\"{w:.0}\" height=\"{h:.0}\" alt=\"Screenshot\"></figure>"
             ),
             None => format!("<p class=\"muted\">Screenshot missing: {}</p>", esc(name)),
         })
@@ -179,7 +212,60 @@ fn time_key(t: &str) -> (bool, String) {
     (t.is_empty(), format!("{t:0>5}"))
 }
 
+/// The full travel plan.
 pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
+    page(trip, shots, map, false)
+}
+
+/// The page for other people, or for putting online: where you are and when,
+/// without anything about money or bookings.
+pub fn render_shared(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
+    page(&without_private(trip), shots, map, true)
+}
+
+/// A copy with the private parts taken out, so they cannot end up anywhere in
+/// the file. Free-text notes go too: they can hold door codes or phone numbers.
+fn without_private(trip: &Trip) -> Trip {
+    let mut t = trip.clone();
+    t.budget = 0.0;
+    t.others.clear();
+    t.checklist.clear();
+    t.packing.clear();
+    t.ideas.clear();
+    // Their descriptions and screenshots; what is planned keeps its name.
+    t.wishes.clear();
+    let plan = &mut t.plan;
+    plan.notes.clear();
+    plan.expenses.clear();
+    for f in &mut plan.flights {
+        f.booking_ref.clear();
+        f.price = Money::default();
+        f.screenshots.clear();
+    }
+    for h in &mut plan.hotels {
+        h.address.clear();
+        h.notes.clear();
+        h.booking_ref.clear();
+        h.price = Money::default();
+        h.screenshots.clear();
+    }
+    for l in &mut plan.transport {
+        l.details.clear();
+        l.booking_ref.clear();
+        l.price = Money::default();
+        l.screenshots.clear();
+    }
+    for day in plan.days.values_mut() {
+        day.notes.clear();
+        for a in &mut day.activities {
+            a.cost = Money::default();
+        }
+    }
+    t
+}
+
+fn page(trip: &Trip, shots: &Path, map: Option<&[u8]>, shared: bool) -> String {
+    let status = |booked| if shared { "" } else { badge(booked) };
     let plan = &trip.plan;
     let totals = trip.totals();
     let total = totals.total();
@@ -213,7 +299,7 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
                 when(f.arrive_date, &f.arrive_time),
                 facts(&[&f.airline, &f.number, &prefixed("Ref ", &f.booking_ref)]),
                 price_each(trip, &f.price, f.per_person),
-                badge(f.booked),
+                status(f.booked),
                 figures(shots, &f.screenshots),
             );
         }
@@ -238,7 +324,7 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
                 facts(&[&h.city, &h.address, &prefixed("Ref ", &h.booking_ref)]),
                 esc(&h.notes),
                 price_each(trip, &h.price, h.per_person),
-                badge(h.booked),
+                status(h.booked),
                 figures(shots, &h.screenshots),
             );
         }
@@ -248,21 +334,26 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
     if !plan.transport.is_empty() {
         let mut legs: Vec<_> = plan.transport.iter().collect();
         legs.sort_by_key(|l| (l.date, time_key(&l.time)));
-        let mut s = String::from(
-            "<table><thead><tr><th>When</th><th>Route</th><th>Details</th><th class=\"num\">Price</th><th>Status</th></tr></thead><tbody>\n",
-        );
+        let extra = if shared { "" } else { "<th>Details</th><th class=\"num\">Price</th><th>Status</th>" };
+        let mut s = format!("<table><thead><tr><th>When</th><th>Route</th>{extra}</tr></thead><tbody>\n");
         for l in &legs {
             s += &format!(
-                "<tr><td>{} {}</td><td><span class=\"tag\">{}</span><br>{} → {}</td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>\n",
+                "<tr><td>{} {}</td><td><span class=\"tag\">{}</span><br>{} → {}</td>",
                 short_date(l.date),
                 esc(&l.time),
                 l.mode.name(),
                 esc(&l.from),
                 esc(&l.to),
-                facts(&[&l.details, &prefixed("Ref ", &l.booking_ref)]),
-                price(trip, &l.price),
-                badge(l.booked),
             );
+            if !shared {
+                s += &format!(
+                    "<td>{}</td><td class=\"num\">{}</td><td>{}</td>",
+                    facts(&[&l.details, &prefixed("Ref ", &l.booking_ref)]),
+                    price(trip, &l.price),
+                    badge(l.booked),
+                );
+            }
+            s += "</tr>\n";
         }
         s += "</tbody></table>\n";
         for l in &legs {
@@ -343,10 +434,18 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
             } else {
                 format!(" <span class=\"muted\">@ {}</span>", esc(&a.place))
             };
+            // What was written and pasted on the Activities page.
+            let mut more = String::new();
+            if let Some(wish) = trip.wishes.iter().find(|w| w.uid == a.wish) {
+                if !wish.description.trim().is_empty() {
+                    more += &format!("<div class=\"muted\">{}</div>", esc(wish.description.trim()));
+                }
+                more += &figures(shots, &wish.screenshots);
+            }
             items.push((
                 time_key(&a.time),
                 format!(
-                    "<li><span class=\"time\">{}</span><span{}>{}{place}</span><span class=\"muted\">{}</span></li>",
+                    "<li><span class=\"time\">{}</span><div><span{}>{}{place}</span>{more}</div><span class=\"muted\">{}</span></li>",
                     esc(&a.time),
                     if a.done { " class=\"done\"" } else { "" },
                     esc(&a.what),
@@ -384,36 +483,38 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
     }
     sections.push(("itinerary", "Itinerary", s));
 
-    let mut s = String::from("<table><thead><tr><th>Category</th><th class=\"num\">Amount</th></tr></thead><tbody>\n");
-    let categories = [
-        ("Flights", totals.flights),
-        ("Hotels", totals.hotels),
-        ("Transport", totals.transport),
-        ("Activities", totals.activities),
-        ("Other", totals.other),
-    ];
-    let largest = categories.iter().map(|c| c.1).fold(0.0, f64::max);
-    for (name, value) in categories {
-        let width = if largest > 0.0 { value / largest * 100.0 } else { 0.0 };
-        s += &format!(
-            "<tr><td>{name}<div class=\"bar\" style=\"width:{width:.0}%\"></div></td><td class=\"num\">{}</td></tr>\n",
-            home(trip, value)
-        );
-    }
-    s += &format!("<tr class=\"total\"><td>Total</td><td class=\"num\">{}</td></tr></tbody></table>\n", home(trip, total));
-    if !plan.expenses.is_empty() {
-        s += "<p></p><table><thead><tr><th>Other costs</th><th class=\"num\">Price</th></tr></thead><tbody>\n";
-        for e in &plan.expenses {
-            s += &format!("<tr><td>{}</td><td class=\"num\">{}</td></tr>\n", esc(&e.what), price(trip, &e.price));
+    if !shared {
+        let mut s = String::from("<table><thead><tr><th>Category</th><th class=\"num\">Amount</th></tr></thead><tbody>\n");
+        let categories = [
+            ("Flights", totals.flights),
+            ("Hotels", totals.hotels),
+            ("Transport", totals.transport),
+            ("Activities", totals.activities),
+            ("Other", totals.other),
+        ];
+        let largest = categories.iter().map(|c| c.1).fold(0.0, f64::max);
+        for (name, value) in categories {
+            let width = if largest > 0.0 { value / largest * 100.0 } else { 0.0 };
+            s += &format!(
+                "<tr><td>{name}<div class=\"bar\" style=\"width:{width:.0}%\"></div></td><td class=\"num\">{}</td></tr>\n",
+                home(trip, value)
+            );
         }
-        s += "</tbody></table>\n";
+        s += &format!("<tr class=\"total\"><td>Total</td><td class=\"num\">{}</td></tr></tbody></table>\n", home(trip, total));
+        if !plan.expenses.is_empty() {
+            s += "<p></p><table><thead><tr><th>Other costs</th><th class=\"num\">Price</th></tr></thead><tbody>\n";
+            for e in &plan.expenses {
+                s += &format!("<tr><td>{}</td><td class=\"num\">{}</td></tr>\n", esc(&e.what), price(trip, &e.price));
+            }
+            s += "</tbody></table>\n";
+        }
+        s += &format!(
+            "<p class=\"muted\">Yen converted at ¥{} per {}.</p>\n",
+            trip.yen_per_home,
+            esc(&trip.home_currency)
+        );
+        sections.push(("budget", "Budget", s));
     }
-    s += &format!(
-        "<p class=\"muted\">Yen converted at ¥{} per {}.</p>\n",
-        trip.yen_per_home,
-        esc(&trip.home_currency)
-    );
-    sections.push(("budget", "Budget", s));
 
     if !trip.others.is_empty() {
         let mut s = String::from(
@@ -461,12 +562,16 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{name} – {range}</title><style>{style}</style></head>\n<body><div class=\"page\">\n\
          <header><p class=\"kicker\">{label}</p><h1>{name}</h1>\
-         <p class=\"sub\">{range} {year} · {travellers} traveller{s}</p></header>\n",
+         <p class=\"sub\">{range} {year}{party}</p></header>\n",
         name = esc(&trip.name),
         range = plan.range(),
         style = style(trip.dark),
         year = plan.end.year(),
-        s = if travellers == 1 { "" } else { "s" },
+        party = if shared {
+            String::new()
+        } else {
+            format!(" · {travellers} traveller{}", if travellers == 1 { "" } else { "s" })
+        },
     );
     let mut stats = vec![
         (plan.nights().to_string(), "Nights"),
@@ -478,6 +583,9 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
         let caption = if left >= 0.0 { "Budget left" } else { "Over budget" };
         stats.push((home(trip, left.abs()), caption));
     }
+    if shared {
+        stats.truncate(1); // Only the number of nights.
+    }
     h += "<div class=\"stats\">";
     for (value, caption) in stats {
         h += &format!("<div class=\"stat\"><b>{value}</b><span>{caption}</span></div>");
@@ -488,7 +596,7 @@ pub fn render(trip: &Trip, shots: &Path, map: Option<&[u8]>) -> String {
     }
     h += "</nav>\n";
 
-    let warnings = plan.warnings();
+    let warnings = if shared { Vec::new() } else { plan.warnings() };
     if !warnings.is_empty() {
         h += "<div class=\"callout\"><b>Still to sort out</b><ul>";
         for w in warnings {
@@ -529,6 +637,58 @@ mod tests {
         for part in ["id=\"flights\"", "id=\"itinerary\"", "id=\"budget\"", "Meiji Jingū", "Shinkansen"] {
             assert!(html.contains(part), "{part}");
         }
+    }
+
+    #[test]
+    fn shared_page_leaves_private_things_out() {
+        let mut trip = crate::export::sample_trip();
+        trip.budget = 4321.0;
+        trip.plan.notes = "SECRET-plan".into();
+        trip.plan.flights[0].booking_ref = "SECRET-flight".into();
+        trip.plan.flights[0].screenshots.push("SECRET-shot.png".into());
+        let hotel = &mut trip.plan.hotels[0];
+        hotel.address = "SECRET-address".into();
+        hotel.notes = "SECRET-door".into();
+        hotel.booking_ref = "SECRET-hotel".into();
+        let leg = &mut trip.plan.transport[0];
+        leg.details = "SECRET-seat".into();
+        leg.booking_ref = "SECRET-leg".into();
+        trip.plan.days.values_mut().next().unwrap().notes = "SECRET-day".into();
+        trip.checklist.push(crate::model::Todo { text: "SECRET-todo".into(), ..Default::default() });
+        trip.wishes.push(crate::model::Wish {
+            title: "Shrine".into(),
+            description: "SECRET-wish".into(),
+            screenshots: vec!["SECRET-wish.png".into()],
+            uid: 7,
+            ..Default::default()
+        });
+        trip.schedule(7, trip.plan.start);
+        assert!(render(&trip, Path::new("no-screenshots"), None).contains("SECRET-wish.png"));
+        let html = render_shared(&trip, Path::new("no-screenshots"), None);
+        for part in ["SECRET", "¥", "950", "4,321", "id=\"budget\"", "To book", "Booked", "traveller", "Still to sort out"] {
+            assert!(!html.split("</style>").nth(1).unwrap().contains(part), "{part}");
+        }
+        for part in ["id=\"flights\"", "id=\"itinerary\"", "Meiji Jingū", "Shinkansen"] {
+            assert!(html.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn large_screenshots_are_made_smaller() {
+        let dir = std::env::temp_dir().join(format!("tp-web-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Noise, which PNG cannot pack.
+        let noise = image::RgbaImage::from_fn(2800, 1000, |x, y| {
+            let v = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761) >> 24;
+            image::Rgba([v as u8, (v / 2) as u8, 90, 255])
+        });
+        noise.save(dir.join("big.png")).unwrap();
+        let (kind, data, w, h) = web_picture(&dir, "big.png").unwrap();
+        let small = image::load_from_memory(&STANDARD.decode(&data).unwrap()).unwrap();
+        assert_eq!((kind, small.width(), small.height()), ("jpeg", 1400, 500));
+        assert_eq!((w.round(), h.round()), (600.0, 214.0));
+        assert!(data.len() < std::fs::metadata(dir.join("big.png")).unwrap().len() as usize / 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

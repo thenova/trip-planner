@@ -58,7 +58,10 @@ Invoke-Tool 'd8' { & "$tools\d8.bat" --release --min-api 30 --lib $androidJar --
 
 # 4. Package, align and sign.
 Invoke-Tool 'aapt2 compile' { & "$tools\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip" }
-Invoke-Tool 'aapt2 link' { & "$tools\aapt2.exe" link -o "$out\unaligned.apk" -I $androidJar --manifest "$here\AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 34 --version-code ([int]($version -replace '\D', '')) --version-name $version "$out\res.zip" }
+# Android only installs an update with a higher number: 1.2.3 is 10203.
+$v = [version]$version
+$code = $v.Major * 10000 + $v.Minor * 100 + $v.Build
+Invoke-Tool 'aapt2 link' { & "$tools\aapt2.exe" link -o "$out\unaligned.apk" -I $androidJar --manifest "$here\AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 34 --version-code $code --version-name $version "$out\res.zip" }
 $zip = [IO.Compression.ZipFile]::Open("$out\unaligned.apk", 'Update')
 try {
     foreach ($dex in Get-ChildItem "$out\dex" -Filter *.dex) {

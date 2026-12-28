@@ -83,11 +83,34 @@ On the "Export" page:
 - **Load my sections → Create page** (desktop OneNote): adds a new page with
   tables and to-do checkboxes. It never changes existing pages.
 - **Copy for OneNote**: paste with Ctrl+V into any OneNote.
-- **Save as HTML file**: opens the page in your browser and shows a link to it. It writes `trip-planning.html` next to your data, a
+- **Save as HTML file**: opens the page in your browser and shows a link to it. It asks where to save (starting in the folder used last time) and writes `trip-planning.html`, a
   designed page for reading, sharing or printing to PDF (Ctrl+P in a browser). It uses the
   light or dark choice from Settings, and always prints light.
+- **Save shareable version**: the same page, suggested as `trip-planning-shared.html`, for other people
+  or for putting online. It leaves out prices, the budget, booking codes, hotel addresses,
+  screenshots, notes, the checklist and packing list, other proposals and the number of
+  travellers. Dates, places, hotel names, flight numbers and activities stay in.
 
 The export is one way: edits made in OneNote do not come back into the app.
+
+Screenshots in the web page are reduced to at most 1400 pixels wide and saved as JPEG, so
+the file stays small enough to share. The originals in the app are not changed.
+
+**Password**: fill in the optional password before exporting and the page is encrypted
+(AES-256, key from PBKDF2). It asks for the password in the browser and is unreadable
+without it. The password is not saved and cannot be recovered. Anyone who has the file
+can keep guessing, so use a long one for a page that goes online.
+
+## Activities and schedule
+
+- **Activities**: write down things to do, with a title, a location (usually a city), a
+  description and screenshots. Both pages list them by location, in the order of your route.
+  The list is shared by all proposals. **Save** stores one; a saved one shows just its title (click to open it) and stays as it is until
+  you press **Edit**. **Delete** removes it (Undo brings it back).
+- **Schedule**: drag one onto a day (or click it, then click the day). Drag it between
+  days to move it; the cross takes it off. What is on a day is an ordinary activity, so it
+  also shows in the day planner and the exports, with its description and pictures under it.
+  The shareable web page shows only the name.
 
 ## Tests
 

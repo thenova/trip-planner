@@ -183,10 +183,25 @@ pub struct Activity {
     pub booked: bool,
     /// File names in the attachments folder.
     pub attachments: Vec<String>,
+    /// The thing to do this was planned from; 0 if typed in by hand.
+    pub wish: u64,
     /// Tells entries apart when two devices are synced; 0 until saved.
     pub uid: u64,
     #[serde(flatten)]
     pub due: Due,
+}
+
+/// Something you would like to do, not tied to a day. Shared by all proposals.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wish {
+    pub title: String,
+    /// Usually a city; things with the same one are listed together.
+    pub location: String,
+    pub description: String,
+    /// File names in the screenshots folder.
+    pub screenshots: Vec<String>,
+    pub uid: u64,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -566,6 +581,8 @@ pub struct Trip {
     /// What to take along.
     pub packing: Vec<Todo>,
     pub ideas: Vec<IdeaPage>,
+    /// Things to do, to be dragged onto days.
+    pub wishes: Vec<Wish>,
     /// Places put on the route map by hand.
     pub pins: BTreeMap<String, (f64, f64)>,
     /// Dark or light; `None` follows Windows.
@@ -609,6 +626,7 @@ impl Default for Trip {
                 .collect(),
             packing: default_packing(),
             ideas: Vec::new(),
+            wishes: Vec::new(),
             pins: BTreeMap::new(),
             dark: None,
             onenote_section: String::new(),
@@ -1038,6 +1056,30 @@ impl Plan {
         }
     }
 
+    /// How often a thing to do is on the calendar.
+    pub fn times_planned(&self, wish: u64) -> usize {
+        self.days.values().flat_map(|d| &d.activities).filter(|a| a.wish == wish).count()
+    }
+
+    /// Takes the `i`th activity off a day, and the day too if nothing is left.
+    pub fn remove_activity(&mut self, date: Date, i: usize) -> Option<Activity> {
+        let day = self.days.get_mut(&date)?;
+        let activity = (i < day.activities.len()).then(|| day.activities.remove(i));
+        if day.is_empty() {
+            self.days.remove(&date);
+        }
+        activity
+    }
+
+    /// Moves an activity, with its booking and tickets, to another day.
+    pub fn move_activity(&mut self, from: Date, i: usize, to: Date) {
+        if from != to
+            && let Some(activity) = self.remove_activity(from, i)
+        {
+            self.days.entry(to).or_default().activities.push(activity);
+        }
+    }
+
     /// A copy of this plan moved to other dates. Hotels and day plans keep
     /// their position counted from the first day; flights in the second half
     /// (the way home) keep it counted from the last day. Bookings belong to the
@@ -1172,6 +1214,33 @@ impl Trip {
         let mut seen = HashSet::new();
         self.packing.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
         self.ideas.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
+        let mut seen = HashSet::new();
+        self.wishes.iter_mut().for_each(|x| give(&mut x.uid, &mut seen));
+    }
+
+    /// Puts a thing to do on a day of the open proposal.
+    pub fn schedule(&mut self, wish: u64, date: Date) {
+        let Some(w) = self.wishes.iter().find(|w| w.uid == wish) else {
+            return;
+        };
+        let activity = Activity {
+            what: w.title.clone(),
+            cost: Money { amount: 0.0, yen: true },
+            wish,
+            ..Activity::default()
+        };
+        self.plan.days.entry(date).or_default().activities.push(activity);
+    }
+
+    /// Gives planned activities the new title, unless they were reworded.
+    pub fn rename_wish(&mut self, wish: u64, from: &str, to: &str) {
+        for plan in std::iter::once(&mut self.plan).chain(&mut self.others) {
+            for a in plan.days.values_mut().flat_map(|d| &mut d.activities) {
+                if a.wish == wish && a.what == from {
+                    a.what = to.to_string();
+                }
+            }
+        }
     }
 
     /// Starts editing a new proposal; the current one is kept.
@@ -1598,5 +1667,36 @@ mod tests {
         let moved = plan.moved_to(date(2027, 5, 17), date(2027, 5, 31));
         assert_eq!(moved.flights[0].depart_date, date(2027, 5, 17));
         assert_eq!(moved.flights[0].return_date, date(2027, 5, 31));
+    }
+}
+
+#[cfg(test)]
+mod wish_tests {
+    use super::*;
+
+    #[test]
+    fn things_to_do_are_planned_moved_and_taken_off() {
+        let mut trip = Trip::default();
+        trip.wishes.push(Wish { title: "Fushimi Inari".into(), ..Wish::default() });
+        trip.assign_ids();
+        let wish = trip.wishes[0].uid;
+        let (first, second) = (date(2027, 4, 2), date(2027, 4, 3));
+
+        trip.schedule(wish, first);
+        assert_eq!(trip.plan.days[&first].activities[0].what, "Fushimi Inari");
+        trip.plan.days.get_mut(&first).unwrap().activities[0].booked = true;
+
+        trip.plan.move_activity(first, 0, second);
+        assert!(!trip.plan.days.contains_key(&first));
+        assert!(trip.plan.days[&second].activities[0].booked);
+        assert_eq!(trip.plan.times_planned(wish), 1);
+
+        trip.rename_wish(wish, "Fushimi Inari", "Fushimi Inari shrine");
+        assert_eq!(trip.plan.days[&second].activities[0].what, "Fushimi Inari shrine");
+
+        trip.plan.remove_activity(second, 0);
+        assert_eq!(trip.plan.times_planned(wish), 0);
+        trip.schedule(12345, first); // Gone already: nothing happens.
+        assert!(trip.plan.days.is_empty());
     }
 }

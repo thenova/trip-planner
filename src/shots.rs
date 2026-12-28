@@ -165,6 +165,20 @@ impl Gallery {
             .clone()
     }
 
+    /// Small pictures to look at; a click enlarges one.
+    pub fn thumbnails(&mut self, ui: &mut Ui, names: &mut [String]) {
+        ui.horizontal_wrapped(|ui| {
+            for name in names.iter() {
+                if let Some(t) = self.texture(ui.ctx(), name) {
+                    let thumb = egui::Image::new(&t).max_size(egui::vec2(160.0, 100.0)).sense(egui::Sense::click());
+                    if ui.add(thumb).on_hover_text("Click to enlarge").clicked() {
+                        self.viewing = Some(name.clone());
+                    }
+                }
+            }
+        });
+    }
+
     /// Thumbnails of `names` with a button to paste another one.
     pub fn strip(&mut self, ui: &mut Ui, names: &mut Vec<String>) {
         let mut remove = None;

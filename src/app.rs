@@ -11,7 +11,7 @@ use jiff::civil::Date;
 
 #[cfg(target_os = "android")]
 use crate::android;
-use crate::{export, ideas, links, model, onenote, report, route, savefile, shots, staticmap, theme, undo};
+use crate::{export, ideas, links, lock, model, onenote, planner, report, route, savefile, shots, staticmap, theme, undo};
 
 mod syncing;
 use model::{DayKind, Activity, Due, Expense, Flight, Hotel, Leg, MAX_TRIP_DAYS, Mode, Money, Plan, Todo, Trip, short_date};
@@ -23,6 +23,8 @@ enum Tab {
     Flights,
     Hotels,
     Transport,
+    Wishes,
+    Schedule,
     Days,
     Route,
     Ideas,
@@ -40,7 +42,16 @@ const NAV: [(&str, &[(Tab, &str)]); 5] = [
         "BOOKINGS",
         &[(Tab::Flights, "Flights"), (Tab::Hotels, "Hotels"), (Tab::Transport, "Transport")],
     ),
-    ("ITINERARY", &[(Tab::Days, "Day planner"), (Tab::Route, "Route map"), (Tab::Ideas, "Ideas")]),
+    (
+        "ITINERARY",
+        &[
+            (Tab::Days, "Day planner"),
+            (Tab::Route, "Route map"),
+            (Tab::Wishes, "Activities"),
+            (Tab::Schedule, "Schedule"),
+            (Tab::Ideas, "Ideas"),
+        ],
+    ),
     (
         "PREPARE",
         &[(Tab::Checklist, "Checklist"), (Tab::Packing, "Packing list"), (Tab::Budget, "Budget")],
@@ -95,6 +106,10 @@ pub struct App {
     confirm_delete: Option<Option<usize>>,
     gallery: shots::Gallery,
     ideas: ideas::IdeasView,
+    planner: planner::Planner,
+    /// For the next web page. Kept only while the app runs, never saved.
+    page_password: String,
+    show_password: bool,
     /// The web page saved in this session.
     exported: Option<PathBuf>,
     route: route::RouteView,
@@ -118,6 +133,9 @@ impl App {
             replacing: None,
             gallery: shots::Gallery::new(shots::folder(&path)),
             ideas: ideas::IdeasView::default(),
+            planner: planner::Planner::default(),
+            page_password: String::new(),
+            show_password: false,
             exported: None,
             route: route::RouteView::new(path.with_file_name("map-cache")),
             sync: syncing::Syncing::new(&path),
@@ -688,6 +706,11 @@ impl App {
         if trip.plan.transport.is_empty() {
             theme::empty(ui, "No transport yet", "Trains, buses, taxis, ferries or a rental car.");
         }
+        // By date and time, but not while something is being typed or picked,
+        // so the entry does not move away from under you.
+        if !ui.ctx().egui_wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx()) {
+            sort_legs(&mut trip.plan.transport);
+        }
         for (i, l) in trip.plan.transport.iter_mut().enumerate() {
             ui.push_id(i, |ui| {
                 theme::card(ui, |ui| {
@@ -877,6 +900,18 @@ impl App {
                         remove = Some(i);
                     }
                 });
+                // The notes written with the thing to do, and its pictures.
+                if let Some(wish) = self.trip.wishes.iter().find(|w| w.uid == a.wish) {
+                    if !wish.description.trim().is_empty() {
+                        ui.label(RichText::new(wish.description.trim()).small().weak());
+                    }
+                    let mut pictures = wish.screenshots.clone();
+                    if !pictures.is_empty() {
+                        egui::CollapsingHeader::new(format!("Pictures ({})", pictures.len()))
+                            .id_salt("pictures")
+                            .show(ui, |ui| self.gallery.thumbnails(ui, &mut pictures));
+                    }
+                }
                 let used = a.booked || a.due != Due::default() || !a.attachments.is_empty();
                 let title = match a.attachments.len() {
                     0 => "Booking and tickets".to_string(),
@@ -1085,16 +1120,27 @@ impl App {
         theme::card(ui, |ui| {
             ui.label(theme::title("Web page"));
             ui.label(RichText::new("A designed travel plan with the route map, to read, share or print to PDF.").weak());
-            if ui.add_enabled(!busy, egui::Button::new("Save as HTML file")).clicked() {
+            self.password_row(ui);
+            let (mut full, mut shared) = (false, false);
+            ui.horizontal(|ui| {
+                full = ui.add_enabled(!busy, egui::Button::new("Save as HTML file")).clicked();
+                shared = ui.add_enabled(!busy, egui::Button::new("Save shareable version")).clicked();
+            });
+            ui.label(RichText::new(SHAREABLE).small().weak());
+            let name = if shared { "trip-planning-shared.html" } else { "trip-planning.html" };
+            if (full || shared)
+                && let Some(file) = self.choose_page_file(name)
+            {
                 self.status = "Making the page and its map…".into();
-                let file = self.path.with_file_name("trip-planning.html");
                 let job = self.export_job();
+                let password = self.page_password.clone();
                 self.background(ui.ctx(), move || {
                     let (map, note) = job.map();
-                    let html = report::render(&job.trip, &job.shots, map.as_deref());
-                    let result = std::fs::create_dir_all(file.parent().unwrap_or(&file))
-                        .and_then(|()| std::fs::write(&file, html));
-                    match result {
+                    let render = if shared { report::render_shared } else { report::render };
+                    let html = render(&job.trip, &job.shots, map.as_deref());
+                    let written = lock::protect(html, &password)
+                        .and_then(|html| std::fs::write(&file, html).map_err(|e| e.to_string()));
+                    match written {
                         Ok(()) => {
                             let message = match open_file(&file) {
                                 Ok(()) => format!("Saved and opened in your browser.{note}"),
@@ -1133,6 +1179,45 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Asks where the web page should go, starting in the folder used last time.
+    /// `None` if the user cancels.
+    #[cfg(not(target_os = "android"))]
+    fn choose_page_file(&self, name: &str) -> Option<PathBuf> {
+        let remembered = self.path.with_file_name("export-folder.txt");
+        let last = std::fs::read_to_string(&remembered).ok().map(PathBuf::from).filter(|p| p.is_dir());
+        let mut dialog = rfd::FileDialog::new().add_filter("Web page", &["html"]).set_file_name(name);
+        if let Some(folder) = last.as_deref().or(self.path.parent()) {
+            dialog = dialog.set_directory(folder);
+        }
+        let file = dialog.save_file()?;
+        if let Some(folder) = file.parent().and_then(|p| p.to_str()) {
+            // Only a convenience, so a failure is not worth a message.
+            let _ = std::fs::write(remembered, folder);
+        }
+        Some(file)
+    }
+
+    /// Never reached: the phone shows the page and saves or shares it from there.
+    #[cfg(target_os = "android")]
+    fn choose_page_file(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn password_row(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Password (optional)");
+            let edit = TextEdit::singleline(&mut self.page_password)
+                .password(!self.show_password)
+                .desired_width(200.0);
+            ui.add(edit);
+            ui.checkbox(&mut self.show_password, "Show");
+        });
+        if !self.page_password.is_empty() {
+            let advice = "The page is encrypted and asks for this password. Use a long one for a page that goes online, and note it down: it cannot be recovered.";
+            ui.label(RichText::new(advice).small().weak());
+        }
     }
 
     fn export_job(&self) -> ExportJob {
@@ -1209,6 +1294,7 @@ impl App {
                 self.trip = trip;
                 self.gallery = shots::Gallery::new(self.gallery.dir().to_path_buf());
                 self.ideas = ideas::IdeasView::default();
+                self.planner = planner::Planner::default();
                 self.day = None;
                 self.confirm_delete = None;
                 self.status = format!("Opened. The previous plan is in {}", backup.display());
@@ -1236,9 +1322,12 @@ impl App {
                 }
             });
         });
-        egui::Panel::right("calendar")
-            .default_size(220.0)
-            .show(ui, |ui| self.mini_calendar(ui));
+        // The schedule is a calendar already.
+        if self.tab != Tab::Schedule {
+            egui::Panel::right("calendar")
+                .default_size(220.0)
+                .show(ui, |ui| self.mini_calendar(ui));
+        }
         let header = egui::Frame::new()
             .fill(ui.visuals().window_fill)
             .inner_margin(egui::Margin::symmetric(24, 12));
@@ -1246,6 +1335,13 @@ impl App {
         if self.tab == Tab::Days {
             egui::Panel::left("days").default_size(250.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.day_list(ui));
+            });
+        }
+        if self.tab == Tab::Schedule {
+            egui::Panel::left("wish_list").default_size(210.0).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.planner.list(ui, &self.trip, true));
             });
         }
         if self.tab == Tab::Route {
@@ -1273,6 +1369,14 @@ impl App {
                 self.route.map(ui, &self.trip.plan, &mut self.trip.pins);
                 return;
             }
+            // A week needs the whole width.
+            if self.tab == Tab::Schedule {
+                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width().max(640.0));
+                    self.schedule(ui, true);
+                });
+                return;
+            }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 // Very wide forms are hard to read.
                 ui.set_max_width(ui.available_width().min(1040.0));
@@ -1283,7 +1387,8 @@ impl App {
                     Tab::Hotels => self.hotels(ui),
                     Tab::Transport => self.transport(ui),
                     Tab::Days => self.day_editor(ui),
-                    Tab::Ideas | Tab::Route => {}
+                    Tab::Wishes => self.planner.wishes(ui, &mut self.trip, &mut self.gallery),
+                    Tab::Schedule | Tab::Ideas | Tab::Route => {}
                     Tab::Checklist => self.checklist(ui),
                     Tab::Packing => self.packing(ui),
                     Tab::Budget => self.budget(ui),
@@ -1470,12 +1575,26 @@ impl App {
             Tab::Hotels => self.hotels(ui),
             Tab::Transport => self.transport(ui),
             Tab::Days => self.day_editor(ui),
+            Tab::Wishes => self.planner.wishes(ui, &mut self.trip, &mut self.gallery),
+            Tab::Schedule => {
+                self.planner.list(ui, &self.trip, false);
+                ui.separator();
+                self.schedule(ui, false);
+            }
             Tab::Ideas | Tab::Route => {}
             Tab::Checklist => self.checklist(ui),
             Tab::Packing => self.packing(ui),
             Tab::Budget => self.budget(ui),
             Tab::Export => self.export_tab(ui),
             Tab::Settings => self.settings(ui),
+        }
+    }
+
+    fn schedule(&mut self, ui: &mut Ui, weeks: bool) {
+        if let Some(d) = self.planner.calendar(ui, &mut self.trip, weeks) {
+            self.day = Some(d);
+            self.tab = Tab::Days;
+            self.day_open = true;
         }
     }
 
@@ -1487,14 +1606,23 @@ impl App {
         theme::card(ui, |ui| {
             ui.label(theme::title("Web page"));
             ui.label(RichText::new("A designed travel plan with the route map. View it here, then save or share it.").weak());
-            if ui.add_enabled(!busy, theme::primary("View web page")).clicked() {
+            self.password_row(ui);
+            let full = ui.add_enabled(!busy, theme::primary("View web page")).clicked();
+            let shared = ui.add_enabled(!busy, egui::Button::new("View shareable version")).clicked();
+            ui.label(RichText::new(SHAREABLE).small().weak());
+            if full || shared {
                 self.status = "Making the page and its map…".into();
                 let job = self.export_job();
-                let file = android::cache_file("trip-planning.html");
+                let name = if shared { "trip-planning-shared.html" } else { "trip-planning.html" };
+                let file = android::cache_file(name);
+                let password = self.page_password.clone();
                 self.background(ui.ctx(), move || {
                     let (map, note) = job.map();
-                    let html = report::render(&job.trip, &job.shots, map.as_deref());
-                    match std::fs::write(&file, html) {
+                    let render = if shared { report::render_shared } else { report::render };
+                    let html = render(&job.trip, &job.shots, map.as_deref());
+                    let written = lock::protect(html, &password)
+                        .and_then(|html| std::fs::write(&file, html).map_err(|e| e.to_string()));
+                    match written {
                         Ok(()) => {
                             android::command("viewHtml", &file.display().to_string());
                             Reply::Exported(None, note)
@@ -1563,6 +1691,17 @@ impl App {
 
 /// How long the "Removed …" bar stays.
 const UNDO_SHOWN: Duration = Duration::from_secs(20);
+
+/// Earliest first; on one day the journeys without a time come last.
+fn sort_legs(legs: &mut [Leg]) {
+    legs.sort_by_cached_key(|l| {
+        let time = l.time.trim();
+        (l.date, time.is_empty(), format!("{time:0>5}"))
+    });
+}
+
+/// What the shareable web page is, said under its button.
+const SHAREABLE: &str = "The shareable version leaves out prices, the budget, booking codes, addresses, screenshots, notes and lists. Dates, places and activities stay in.";
 
 /// What an export needs, copied so it can run off the UI thread.
 struct ExportJob {
@@ -1826,5 +1965,19 @@ fn money_field(ui: &mut Ui, money: &mut Money, home: &str) {
         .clicked()
     {
         money.yen = !money.yen;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_is_in_date_and_time_order() {
+        let leg = |day, time: &str| Leg { date: jiff::civil::date(2027, 4, day), time: time.into(), ..Leg::default() };
+        let mut legs = [leg(3, "08:00"), leg(2, ""), leg(2, "10:00"), leg(2, "9:00")];
+        sort_legs(&mut legs);
+        let order: Vec<_> = legs.iter().map(|l| (l.date.day(), l.time.as_str())).collect();
+        assert_eq!(order, [(2, "9:00"), (2, "10:00"), (2, ""), (3, "08:00")]);
     }
 }
